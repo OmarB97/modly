@@ -1,4 +1,4 @@
-import { ipcMain, BrowserWindow, dialog, app, shell } from 'electron'
+import { ipcMain, BrowserWindow, dialog, app, shell, type IpcMainInvokeEvent } from 'electron'
 import { buildSync } from 'esbuild'
 import { autoUpdater } from 'electron-updater'
 import { join } from 'path'
@@ -35,8 +35,17 @@ import {
 import { validateInstallManifest } from './extension-install-utils'
 import { registerWorkspaceAssetLibraryIpcHandlers } from './artifact-registry-service'
 import { updatesSupported } from './updater'
-import { TextureWatchService } from './texture-watch-service'
-import type { TextureWatchChoice } from '../../src/shared/types/liveTexture'
+import {
+  extractModelTextureFile,
+  resolvePreviewModelPath,
+  TextureWatchService,
+} from './texture-watch-service'
+import type {
+  ModelTextureWatchRequest,
+  ModelTextureWatchResult,
+  TextureWatchChoice,
+  TextureWatchUpdate,
+} from '../../src/shared/types/liveTexture'
 
 type WindowGetter = () => BrowserWindow | null
 const pExecFile = promisify(execFile)
@@ -282,6 +291,24 @@ export function setupIpcHandlers(pythonBridge: PythonBridge, getWindow: WindowGe
   const textureWatchOwners = new Set<number>()
   app.once('before-quit', () => textureWatchService.stopAll())
 
+  const startTextureWatch = async (
+    event: IpcMainInvokeEvent,
+    filePath: string,
+  ): Promise<TextureWatchUpdate> => {
+    const ownerId = event.sender.id
+    if (!textureWatchOwners.has(ownerId)) {
+      textureWatchOwners.add(ownerId)
+      event.sender.once('destroyed', () => {
+        textureWatchOwners.delete(ownerId)
+        textureWatchService.stop(ownerId)
+      })
+    }
+
+    return textureWatchService.start(ownerId, filePath, (next) => {
+      if (!event.sender.isDestroyed()) event.sender.send('texture:changed', next)
+    })
+  }
+
   // Reconcile leftovers of interrupted installs. No install can be in flight
   // this early in the app's life, so anything matching is stale:
   //  - staging dirs → discard (never the only copy of anything)
@@ -432,6 +459,37 @@ export function setupIpcHandlers(pythonBridge: PythonBridge, getWindow: WindowGe
     return result.canceled ? null : result.filePaths[0]
   })
 
+  ipcMain.handle('texture:watchModelTexture', async (
+    event,
+    request: ModelTextureWatchRequest,
+  ): Promise<ModelTextureWatchResult> => {
+    try {
+      if (
+        !request
+        || typeof request.modelSource !== 'string'
+        || !ArrayBuffer.isView(request.pngData)
+      ) {
+        throw new Error('The model texture could not be prepared. Choose it again.')
+      }
+      const workspaceDir = getSettings(app.getPath('userData')).workspaceDir
+      const modelFilePath = resolvePreviewModelPath(workspaceDir, request.modelSource)
+      const extracted = await extractModelTextureFile(
+        modelFilePath,
+        request.textureIndex,
+        Buffer.from(request.pngData),
+      )
+      const update = await startTextureWatch(event, extracted.filePath)
+      return { success: true, update }
+    } catch (error) {
+      return {
+        success: false,
+        message: error instanceof Error
+          ? error.message
+          : 'The model texture could not be prepared. Try again or watch a different file.',
+      }
+    }
+  })
+
   ipcMain.handle('texture:chooseAndWatch', async (event): Promise<TextureWatchChoice> => {
     const win = getWindow()
     if (!win) return { cancelled: true }
@@ -443,18 +501,7 @@ export function setupIpcHandlers(pythonBridge: PythonBridge, getWindow: WindowGe
     })
     if (result.canceled || !result.filePaths[0]) return { cancelled: true }
 
-    const ownerId = event.sender.id
-    if (!textureWatchOwners.has(ownerId)) {
-      textureWatchOwners.add(ownerId)
-      event.sender.once('destroyed', () => {
-        textureWatchOwners.delete(ownerId)
-        textureWatchService.stop(ownerId)
-      })
-    }
-
-    const update = await textureWatchService.start(ownerId, result.filePaths[0], (next) => {
-      if (!event.sender.isDestroyed()) event.sender.send('texture:changed', next)
-    })
+    const update = await startTextureWatch(event, result.filePaths[0])
     return { cancelled: false, update }
   })
 

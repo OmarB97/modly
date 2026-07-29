@@ -16,3 +16,13 @@ export interface TextureWatchUpdate {
 export type TextureWatchChoice =
   | { cancelled: true }
   | { cancelled: false; update: TextureWatchUpdate }
+
+export interface ModelTextureWatchRequest {
+  modelSource: string
+  textureIndex: number
+  pngData: Uint8Array
+}
+
+export type ModelTextureWatchResult =
+  | { success: true; update: TextureWatchUpdate }
+  | { success: false; message: string }

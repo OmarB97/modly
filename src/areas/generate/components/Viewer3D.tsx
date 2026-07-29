@@ -29,6 +29,7 @@ const SELECTION_OUTLINE_EDGE_STRENGTH = 2.5
 const SELECTION_OUTLINE_BLUR = false
 const SELECTION_OUTLINE_MULTISAMPLING = 0
 const SELECTION_OUTLINE_RESOLUTION_SCALE = 0.5
+const EMPTY_TEXTURE_INDEXES: ReadonlyMap<THREE.Texture, number> = new Map()
 
 // ---------------------------------------------------------------------------
 // Procedural textures
@@ -143,7 +144,10 @@ interface MeshModelProps {
   selected: boolean
   onStats: (stats: { vertices: number; triangles: number }) => void
   onSelect: () => void
-  onObject: (obj: THREE.Object3D | null) => void
+  onObject: (
+    obj: THREE.Object3D | null,
+    textureIndexes: ReadonlyMap<THREE.Texture, number>,
+  ) => void
   onClips: (clips: MotionClip[]) => void
   clipIndex: number
 }
@@ -157,6 +161,15 @@ function MeshModel({ url, jobId, viewMode, selected, onStats, onSelect, onObject
 function GltfMeshModel(props: MeshModelProps): JSX.Element {
   const gltf = useGLTF(props.url)
   const { scene, animations } = gltf
+  const textureIndexes = useMemo(() => {
+    const indexes = new Map<THREE.Texture, number>()
+    for (const [resource, reference] of gltf.parser.associations) {
+      if (resource instanceof THREE.Texture && reference.textures !== undefined) {
+        indexes.set(resource, reference.textures)
+      }
+    }
+    return indexes
+  }, [gltf.parser])
   const mixerRef  = useRef<THREE.AnimationMixer | null>(null)
   const actionRef = useRef<THREE.AnimationAction | null>(null)
   const { onClips, clipIndex } = props
@@ -205,12 +218,26 @@ function GltfMeshModel(props: MeshModelProps): JSX.Element {
 
   useFrame((_state, delta) => mixerRef.current?.update(delta))
 
-  return <SceneMeshModel {...props} scene={scene} loaderType="gltf" />
+  return (
+    <SceneMeshModel
+      {...props}
+      scene={scene}
+      loaderType="gltf"
+      textureIndexes={textureIndexes}
+    />
+  )
 }
 
 function ObjMeshModel(props: MeshModelProps): JSX.Element {
   const scene = useLoader(OBJLoader, props.url)
-  return <SceneMeshModel {...props} scene={scene} loaderType="obj" />
+  return (
+    <SceneMeshModel
+      {...props}
+      scene={scene}
+      loaderType="obj"
+      textureIndexes={EMPTY_TEXTURE_INDEXES}
+    />
+  )
 }
 
 function SceneMeshModel({
@@ -222,18 +249,20 @@ function SceneMeshModel({
   onObject,
   scene,
   loaderType,
+  textureIndexes,
 }: MeshModelProps & {
   scene: THREE.Group | THREE.Scene
   loaderType: 'gltf' | 'obj'
+  textureIndexes: ReadonlyMap<THREE.Texture, number>
 }): JSX.Element {
   const captured = useRef(false)
   const edgeHelpers = useRef<THREE.LineSegments[]>([])
 
   // Expose the scene object so Viewer3D can attach the transform gizmo to it.
   useEffect(() => {
-    onObject(scene)
-    return () => onObject(null)
-  }, [scene, onObject])
+    onObject(scene, textureIndexes)
+    return () => onObject(null, EMPTY_TEXTURE_INDEXES)
+  }, [scene, onObject, textureIndexes])
 
   // Free GPU resources and loader cache when this model is replaced or unmounted
   useEffect(() => {
@@ -888,6 +917,16 @@ export default function Viewer3D({ lightSettings = DEFAULT_LIGHT_SETTINGS, gizmo
   const splatRef = useRef<SplatViewerHandle | null>(null)
 
   const [meshObject, setMeshObject] = useState<THREE.Object3D | null>(null)
+  const [meshTextureIndexes, setMeshTextureIndexes] = useState<ReadonlyMap<THREE.Texture, number>>(
+    EMPTY_TEXTURE_INDEXES,
+  )
+  const handleMeshObject = useCallback((
+    object: THREE.Object3D | null,
+    textureIndexes: ReadonlyMap<THREE.Texture, number>,
+  ) => {
+    setMeshObject(object)
+    setMeshTextureIndexes(textureIndexes)
+  }, [])
 
   // Local gizmo-transform history (live TRS), undoable with Ctrl+Z. A snapshot
   // is taken when a drag starts and committed on release only if it changed.
@@ -1065,7 +1104,7 @@ export default function Viewer3D({ lightSettings = DEFAULT_LIGHT_SETTINGS, gizmo
                   selected={selected}
                   onStats={setStoreMeshStats}
                   onSelect={() => setSelected(true)}
-                  onObject={setMeshObject}
+                  onObject={handleMeshObject}
                   onClips={setClips}
                   clipIndex={activeClipIndex}
                 />
@@ -1118,7 +1157,9 @@ export default function Viewer3D({ lightSettings = DEFAULT_LIGHT_SETTINGS, gizmo
           <LiveTexturePanel
             key={modelUrl}
             object={meshObject}
-            onApplied={() => setViewMode('solid')}
+            modelSource={outputUrl}
+            textureIndexes={meshTextureIndexes}
+            textureVisible={viewMode === 'solid'}
           />
         )}
 

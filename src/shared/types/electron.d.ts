@@ -10,7 +10,12 @@ import type {
   AssetLibraryThumbnailRequest,
   AssetLibraryThumbnailResult,
 } from './assetLibrary'
-import type { TextureWatchChoice, TextureWatchUpdate } from './liveTexture'
+import type {
+  ModelTextureWatchRequest,
+  ModelTextureWatchResult,
+  TextureWatchChoice,
+  TextureWatchUpdate,
+} from './liveTexture'
 
 // ─── Extension types ──────────────────────────────────────────────────────────
 
@@ -206,6 +211,7 @@ declare global {
         readScreenshotDataUrl: (filename: string) => Promise<string>
       }
       texture: {
+        watchModelTexture: (request: ModelTextureWatchRequest) => Promise<ModelTextureWatchResult>
         chooseAndWatch: () => Promise<TextureWatchChoice>
         stopWatching:  () => Promise<void>
         onChange:      (cb: (update: TextureWatchUpdate) => void) => void

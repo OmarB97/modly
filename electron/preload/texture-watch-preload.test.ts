@@ -5,11 +5,14 @@ import type { TextureWatchUpdate } from '../../src/shared/types/liveTexture.ts'
 import { createElectronApi } from './electron-api.ts'
 
 test('preload exposes texture watching without exposing file system internals', async () => {
-  const invokes: string[] = []
+  const invokes: { channel: string; args: unknown[] }[] = []
   const listeners = new Map<string, (...args: unknown[]) => void>()
   const api = createElectronApi({
-    invoke: async (channel: string) => {
-      invokes.push(channel)
+    invoke: async (channel: string, ...args: unknown[]) => {
+      invokes.push({ channel, args })
+      if (channel === 'texture:watchModelTexture') {
+        return { success: false, message: 'test response' }
+      }
       return channel === 'texture:chooseAndWatch'
         ? { cancelled: true }
         : undefined
@@ -19,9 +22,22 @@ test('preload exposes texture watching without exposing file system internals', 
     removeAllListeners: (channel) => listeners.delete(channel),
   }, { setZoomFactor: () => undefined })
 
+  const modelRequest = {
+    modelSource: '/workspace/Default/bunny.glb',
+    textureIndex: 0,
+    pngData: new Uint8Array([137, 80, 78, 71]),
+  }
+  assert.deepEqual(
+    await api.texture.watchModelTexture(modelRequest),
+    { success: false, message: 'test response' },
+  )
   await api.texture.chooseAndWatch()
   await api.texture.stopWatching()
-  assert.deepEqual(invokes, ['texture:chooseAndWatch', 'texture:stopWatching'])
+  assert.deepEqual(invokes, [
+    { channel: 'texture:watchModelTexture', args: [modelRequest] },
+    { channel: 'texture:chooseAndWatch', args: [] },
+    { channel: 'texture:stopWatching', args: [] },
+  ])
 
   let received: TextureWatchUpdate | null = null
   api.texture.onChange((update) => { received = update })

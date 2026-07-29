@@ -7,7 +7,12 @@ import type {
   AssetLibraryThumbnailRequest,
   AssetLibraryThumbnailResult,
 } from '../../src/shared/types/assetLibrary'
-import type { TextureWatchChoice, TextureWatchUpdate } from '../../src/shared/types/liveTexture'
+import type {
+  ModelTextureWatchRequest,
+  ModelTextureWatchResult,
+  TextureWatchChoice,
+  TextureWatchUpdate,
+} from '../../src/shared/types/liveTexture'
 
 export interface IpcRendererLike {
   invoke(channel: string, ...args: unknown[]): Promise<unknown>
@@ -100,6 +105,8 @@ export function createElectronApi(ipcRenderer: IpcRendererLike, webFrame: WebFra
     },
 
     texture: {
+      watchModelTexture: (request: ModelTextureWatchRequest): Promise<ModelTextureWatchResult> =>
+        ipcRenderer.invoke('texture:watchModelTexture', request) as Promise<ModelTextureWatchResult>,
       chooseAndWatch: (): Promise<TextureWatchChoice> =>
         ipcRenderer.invoke('texture:chooseAndWatch') as Promise<TextureWatchChoice>,
       stopWatching: (): Promise<void> =>
