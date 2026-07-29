@@ -7,6 +7,7 @@ import { EffectComposer, Outline, Select, Selection } from '@react-three/postpro
 import * as THREE from 'three'
 import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js'
 import { computeBoundsTree, disposeBoundsTree, acceleratedRaycast } from 'three-mesh-bvh'
+import type { EffectComposer as PostProcessingComposer } from 'postprocessing'
 
 // Patch THREE pour utiliser BVH sur tous les meshes — réduit le raycast O(N) → O(log N)
 THREE.BufferGeometry.prototype.computeBoundsTree = computeBoundsTree as any
@@ -20,6 +21,7 @@ import { MotionBar, type MotionClip } from './MotionBar'
 import LiveTexturePanel from './LiveTexturePanel'
 import type { LightSettings } from '@shared/stores/appStore'
 import { DEFAULT_LIGHT_SETTINGS } from '@shared/stores/appStore'
+import { applyViewerRenderSize, chooseViewerRenderSize } from './viewerPresentation'
 
 export type GizmoMode = 'translate' | 'rotate' | 'scale'
 
@@ -81,6 +83,76 @@ function CanvasCapture({
     domRef.current = gl.domElement
     // eslint-disable-next-line react-hooks/exhaustive-deps -- domRef is a stable ref
   }, [gl])
+  return null
+}
+
+type ViewerCapturePhase = 'prepare' | 'capture' | 'restore'
+
+interface ViewerCaptureRequest {
+  phase: ViewerCapturePhase
+  save: (dataUrl: string) => void
+}
+
+/**
+ * Keeps the composer at presentation resolution before its priority-1 render.
+ * Screenshot requests get one native-resolution frame; priority 3 reads it
+ * after the orientation gizmo has rendered at priority 2.
+ */
+function ViewerFrameController({
+  composerRef,
+  captureRequestRef,
+  viewAsInGame,
+}: {
+  composerRef: MutableRefObject<PostProcessingComposer | null>
+  captureRequestRef: MutableRefObject<ViewerCaptureRequest | null>
+  viewAsInGame: boolean
+}): null {
+  const drawingBufferSize = useRef(new THREE.Vector2())
+
+  useFrame(({ gl, size }) => {
+    const composer = composerRef.current
+    if (!composer) return
+
+    const fullSize = gl.getDrawingBufferSize(drawingBufferSize.current)
+    const request = captureRequestRef.current
+    let capturing = false
+    if (request?.phase === 'prepare') {
+      request.phase = 'capture'
+      capturing = true
+    } else if (request?.phase === 'capture') {
+      capturing = true
+    } else if (request?.phase === 'restore') {
+      captureRequestRef.current = null
+    }
+
+    const target = chooseViewerRenderSize(
+      fullSize.width,
+      fullSize.height,
+      viewAsInGame,
+      capturing,
+    )
+    applyViewerRenderSize(
+      composer,
+      gl,
+      size.width,
+      size.height,
+      target.width,
+      target.height,
+    )
+  }, 0)
+
+  useFrame(({ gl }) => {
+    const request = captureRequestRef.current
+    if (request?.phase !== 'capture') return
+    try {
+      request.save(gl.domElement.toDataURL('image/png'))
+    } catch (error) {
+      console.error('[Viewer3D] Screenshot capture failed:', error)
+    } finally {
+      request.phase = 'restore'
+    }
+  }, 3)
+
   return null
 }
 
@@ -897,6 +969,7 @@ export default function Viewer3D({ lightSettings = DEFAULT_LIGHT_SETTINGS, gizmo
 
   const [viewMode, setViewMode] = useState<ViewMode>('solid')
   const [autoRotate, setAutoRotate] = useState(false)
+  const [viewAsInGame, setViewAsInGame] = useState(false)
   const clips = useAppStore((s) => s.motionClips)
   const activeClipIndex = useAppStore((s) => s.activeClipIndex)
   const setStoreMotionClips = useAppStore((s) => s.setMotionClips)
@@ -915,6 +988,8 @@ export default function Viewer3D({ lightSettings = DEFAULT_LIGHT_SETTINGS, gizmo
   const setSelected = useAppStore((s) => s.setMeshSelected)
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const splatRef = useRef<SplatViewerHandle | null>(null)
+  const composerRef = useRef<PostProcessingComposer | null>(null)
+  const captureRequestRef = useRef<ViewerCaptureRequest | null>(null)
 
   const [meshObject, setMeshObject] = useState<THREE.Object3D | null>(null)
   const [meshTextureIndexes, setMeshTextureIndexes] = useState<ReadonlyMap<THREE.Texture, number>>(
@@ -956,6 +1031,7 @@ export default function Viewer3D({ lightSettings = DEFAULT_LIGHT_SETTINGS, gizmo
     setStoreMeshStats(null)
     setClips([])
     setActiveClipIndex(0)
+    captureRequestRef.current = null
     // eslint-disable-next-line react-hooks/exhaustive-deps -- reset only when the model changes; setters are stable
   }, [modelUrl])
 
@@ -977,15 +1053,32 @@ export default function Viewer3D({ lightSettings = DEFAULT_LIGHT_SETTINGS, gizmo
     // eslint-disable-next-line react-hooks/exhaustive-deps -- setSelected is a stable store setter
   }, [selected, setCurrentJob])
 
-  const handleScreenshot = () => {
-    const dataUrl = isSplat
-      ? splatRef.current?.screenshot() ?? null
-      : canvasRef.current?.toDataURL('image/png') ?? null
-    if (!dataUrl) return
+  const saveScreenshot = (dataUrl: string): void => {
     const link = document.createElement('a')
     link.download = `modly-${Date.now()}.png`
     link.href = dataUrl
     link.click()
+  }
+
+  const handleScreenshot = (): void => {
+    if (isSplat) {
+      const dataUrl = splatRef.current?.screenshot() ?? null
+      if (dataUrl) saveScreenshot(dataUrl)
+      return
+    }
+
+    if (viewAsInGame) {
+      if (!composerRef.current || captureRequestRef.current) return
+      captureRequestRef.current = {
+        phase: 'prepare',
+        save: saveScreenshot,
+      }
+      return
+    }
+
+    const dataUrl = canvasRef.current?.toDataURL('image/png') ?? null
+    if (!dataUrl) return
+    saveScreenshot(dataUrl)
   }
 
   // Snapshot the pre-drag pose when a gizmo manipulation starts.
@@ -1042,14 +1135,15 @@ export default function Viewer3D({ lightSettings = DEFAULT_LIGHT_SETTINGS, gizmo
   // on render state.
   const postProcessing = useMemo(() => (
     <EffectComposer
+      ref={composerRef}
       autoClear={false}
       multisampling={SELECTION_OUTLINE_MULTISAMPLING}
-      resolutionScale={SELECTION_OUTLINE_RESOLUTION_SCALE}
       frameBufferType={THREE.HalfFloatType}
     >
       <Outline
         blur={SELECTION_OUTLINE_BLUR}
         edgeStrength={SELECTION_OUTLINE_EDGE_STRENGTH}
+        resolutionScale={SELECTION_OUTLINE_RESOLUTION_SCALE}
         visibleEdgeColor={SELECTION_OUTLINE_VISIBLE_COLOR}
         hiddenEdgeColor={SELECTION_OUTLINE_HIDDEN_COLOR}
         xRay={false}
@@ -1094,6 +1188,11 @@ export default function Viewer3D({ lightSettings = DEFAULT_LIGHT_SETTINGS, gizmo
           {modelUrl && currentJob ? (
             <Selection enabled={selected}>
               {postProcessing}
+              <ViewerFrameController
+                composerRef={composerRef}
+                captureRequestRef={captureRequestRef}
+                viewAsInGame={viewAsInGame}
+              />
               <Suspense fallback={null}>
                 <directionalLight position={[5, 8, 5]} color={lightSettings.mainColor} intensity={lightSettings.mainIntensity} castShadow />
                 <directionalLight position={[-4, 2, -4]} color={lightSettings.fillColor} intensity={lightSettings.fillIntensity} />
@@ -1146,8 +1245,10 @@ export default function Viewer3D({ lightSettings = DEFAULT_LIGHT_SETTINGS, gizmo
           <ViewerToolbar
             viewMode={viewMode}
             autoRotate={autoRotate}
+            viewAsInGame={viewAsInGame}
             onViewMode={setViewMode}
             onAutoRotate={() => setAutoRotate((v) => !v)}
+            onViewAsInGame={() => setViewAsInGame((value) => !value)}
             onScreenshot={handleScreenshot}
             showViewModes={!isSplat}
           />
