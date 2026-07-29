@@ -9,6 +9,12 @@ import {
   prepareLiveTexture,
   replaceLiveTexture,
 } from './liveTexture.ts'
+import {
+  canDismissLiveTexturePanel,
+  initialLiveTexturePanelView,
+  reduceLiveTexturePanelView,
+  shouldShowLiveTexturePill,
+} from './liveTexturePanelState.ts'
 
 function texture(width = 2, height = 2): THREE.DataTexture {
   return new THREE.DataTexture(new Uint8Array(width * height * 4), width, height)
@@ -180,4 +186,81 @@ test('encodes the already-loaded model image through a PNG canvas', async () => 
   assert.equal(canvas.height, 3)
   assert.equal(drawnImage, image)
   assert.deepEqual(encoded, pngBytes)
+})
+
+test('starts a live texture watch collapsed and opens only when asked', () => {
+  let view = reduceLiveTexturePanelView(
+    initialLiveTexturePanelView,
+    { type: 'watch-started' },
+  )
+  assert.equal(view.mode, 'collapsed')
+
+  view = reduceLiveTexturePanelView(view, { type: 'expand' })
+  assert.equal(view.mode, 'expanded')
+
+  view = reduceLiveTexturePanelView(view, { type: 'dismiss' })
+  assert.equal(view.mode, 'collapsed')
+})
+
+test('keeps a texture problem expanded until dismissal or a good save', () => {
+  let view = reduceLiveTexturePanelView(
+    initialLiveTexturePanelView,
+    { type: 'watch-started' },
+  )
+  view = reduceLiveTexturePanelView(view, {
+    type: 'problem',
+    problemKey: 'paint.png:4',
+  })
+  assert.equal(view.mode, 'error')
+
+  view = reduceLiveTexturePanelView(view, { type: 'progress' })
+  assert.equal(view.mode, 'error')
+
+  view = reduceLiveTexturePanelView(view, { type: 'save-succeeded' })
+  assert.deepEqual(view, { mode: 'collapsed', problemKey: null })
+})
+
+test('does not reopen a dismissed retry, but a new problem still takes priority', () => {
+  let view = reduceLiveTexturePanelView(
+    { mode: 'collapsed', problemKey: null },
+    { type: 'problem', problemKey: 'paint.png:7' },
+  )
+  view = reduceLiveTexturePanelView(view, { type: 'dismiss' })
+  assert.equal(view.mode, 'collapsed')
+
+  view = reduceLiveTexturePanelView(view, {
+    type: 'problem',
+    problemKey: 'paint.png:7',
+  })
+  assert.equal(view.mode, 'collapsed')
+
+  view = reduceLiveTexturePanelView(view, {
+    type: 'problem',
+    problemKey: 'paint.png:8',
+  })
+  assert.equal(view.mode, 'error')
+})
+
+test('keeps deliberate details open through healthy saves and resets after stop', () => {
+  let view = reduceLiveTexturePanelView(
+    { mode: 'collapsed', problemKey: null },
+    { type: 'expand' },
+  )
+  view = reduceLiveTexturePanelView(view, { type: 'save-succeeded' })
+  assert.equal(view.mode, 'expanded')
+
+  view = reduceLiveTexturePanelView(view, { type: 'stopped' })
+  assert.deepEqual(view, initialLiveTexturePanelView)
+})
+
+test('lets a model-not-ready problem collapse before watching has started', () => {
+  let view = reduceLiveTexturePanelView(
+    initialLiveTexturePanelView,
+    { type: 'problem', problemKey: 'model-not-ready' },
+  )
+  assert.equal(canDismissLiveTexturePanel(view, false, true), true)
+
+  view = reduceLiveTexturePanelView(view, { type: 'dismiss' })
+  assert.equal(shouldShowLiveTexturePill(view, false, true), true)
+  assert.equal(canDismissLiveTexturePanel(view, false, true), false)
 })
